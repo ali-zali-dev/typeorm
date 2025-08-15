@@ -1,6 +1,8 @@
 import { Subject } from "../Subject"
 import { ObjectLiteral } from "../../common/ObjectLiteral"
 import { ObjectUtils } from "../../util/ObjectUtils"
+import { QueryRunner } from "../../query-runner/QueryRunner"
+import { OrmUtils } from "../../util/OrmUtils"
 
 /**
  * Finds all cascade operations of the given subject and cascade operations of the found cascaded subjects,
@@ -30,14 +32,15 @@ export class CascadesSubjectBuilder {
                 subject.metadata.relations,
             ) // todo: we can create EntityMetadata.cascadeRelations
             .forEach(([relation, relationEntity, relationEntityMetadata]) => {
-                // we need only defined values and insert, update, soft-remove or recover cascades of the relation should be set
+                // we need only defined values and insert, update, soft-remove, recover, or upsert cascades of the relation should be set
                 if (
                     relationEntity === undefined ||
                     relationEntity === null ||
                     (!relation.isCascadeInsert &&
                         !relation.isCascadeUpdate &&
                         !relation.isCascadeSoftRemove &&
-                        !relation.isCascadeRecover)
+                        !relation.isCascadeRecover &&
+                        !relation.isCascadeUpsert)
                 )
                     return
 
@@ -58,14 +61,16 @@ export class CascadesSubjectBuilder {
                     )
                         // if its not marked for insertion yet
                         alreadyExistRelationEntitySubject.canBeInserted =
-                            relation.isCascadeInsert === true &&
+                            (relation.isCascadeInsert === true ||
+                                relation.isCascadeUpsert === true) &&
                             operationType === "save"
                     if (
                         alreadyExistRelationEntitySubject.canBeUpdated === false
                     )
                         // if its not marked for update yet
                         alreadyExistRelationEntitySubject.canBeUpdated =
-                            relation.isCascadeUpdate === true &&
+                            (relation.isCascadeUpdate === true ||
+                                relation.isCascadeUpsert === true) &&
                             operationType === "save"
                     if (
                         alreadyExistRelationEntitySubject.canBeSoftRemoved ===
@@ -93,10 +98,12 @@ export class CascadesSubjectBuilder {
                     parentSubject: subject,
                     entity: relationEntity,
                     canBeInserted:
-                        relation.isCascadeInsert === true &&
+                        (relation.isCascadeInsert === true ||
+                            relation.isCascadeUpsert === true) &&
                         operationType === "save",
                     canBeUpdated:
-                        relation.isCascadeUpdate === true &&
+                        (relation.isCascadeUpdate === true ||
+                            relation.isCascadeUpsert === true) &&
                         operationType === "save",
                     canBeSoftRemoved:
                         relation.isCascadeSoftRemove === true &&
@@ -112,9 +119,106 @@ export class CascadesSubjectBuilder {
             })
     }
 
+    /**
+     * Pre-loads existing entities for upsert cascade operations.
+     * This method checks if entities with the given primary keys already exist in the database
+     * and sets the databaseEntity property for existing entities.
+     */
+    async preloadUpsertEntities(queryRunner: QueryRunner): Promise<void> {
+        // Find all subjects that are part of upsert cascade operations
+        const upsertSubjects = this.allSubjects.filter((subject) => {
+            return (
+                subject.parentSubject &&
+                subject.parentSubject.entity &&
+                subject.parentSubject.metadata.relations.some((relation) => {
+                    const relationValue = relation.getEntityValue(
+                        subject.parentSubject!.entity!,
+                    )
+                    return (
+                        relation.isCascadeUpsert &&
+                        (relationValue === subject.entity ||
+                            (Array.isArray(relationValue) &&
+                                relationValue.includes(subject.entity)))
+                    )
+                })
+            )
+        })
+
+        if (upsertSubjects.length === 0) return
+
+        // Group subjects by entity metadata target for batch loading
+        const subjectGroups = this.groupSubjectsByMetadata(upsertSubjects)
+
+        for (const group of subjectGroups) {
+            // Extract IDs from entities that have primary keys set
+            const ids: ObjectLiteral[] = []
+            const subjectsWithIds: Subject[] = []
+
+            group.subjects.forEach((subject) => {
+                const entityId = subject.metadata.getEntityIdMap(subject.entity)
+                if (entityId !== null && entityId !== undefined) {
+                    ids.push(entityId)
+                    subjectsWithIds.push(subject)
+                }
+            })
+
+            if (ids.length === 0) continue
+
+            // Load existing entities from database
+            const existingEntities = await queryRunner.manager
+                .getRepository(group.metadata.target)
+                .createQueryBuilder()
+                .whereInIds(ids)
+                .getMany()
+
+            // Match existing entities with subjects and set databaseEntity
+            existingEntities.forEach((entity) => {
+                const entityId = group.metadata.getEntityIdMap(entity)
+                subjectsWithIds.forEach((subject) => {
+                    const subjectEntityId = subject.metadata.getEntityIdMap(
+                        subject.entity,
+                    )
+                    if (
+                        OrmUtils.compareIds(subjectEntityId, entityId) &&
+                        !subject.databaseEntity
+                    ) {
+                        subject.databaseEntity = entity
+                        subject.databaseEntityLoaded = true
+                    }
+                })
+            })
+        }
+    }
+
     // ---------------------------------------------------------------------
     // Protected Methods
     // ---------------------------------------------------------------------
+
+    /**
+     * Groups subjects by their entity metadata target.
+     */
+    protected groupSubjectsByMetadata(subjects: Subject[]): {
+        metadata: any
+        subjects: Subject[]
+    }[] {
+        const groups: { metadata: any; subjects: Subject[] }[] = []
+
+        subjects.forEach((subject) => {
+            let group = groups.find(
+                (g) => g.metadata.target === subject.metadata.target,
+            )
+            if (!group) {
+                group = {
+                    metadata: subject.metadata,
+                    subjects: [],
+                }
+                groups.push(group)
+            }
+            group.subjects.push(subject)
+        })
+
+        return groups
+    }
 
     /**
      * Finds subject where entity like given subject's entity.

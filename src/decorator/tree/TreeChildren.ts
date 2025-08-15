@@ -9,7 +9,14 @@ import { RelationOptions } from "../options/RelationOptions"
 export function TreeChildren(options?: {
     cascade?:
         | boolean
-        | ("insert" | "update" | "remove" | "soft-remove" | "recover")[]
+        | (
+              | "insert"
+              | "update"
+              | "remove"
+              | "soft-remove"
+              | "recover"
+              | "upsert"
+          )[]
 }): PropertyDecorator {
     return function (object: Object, propertyName: string) {
         if (!options) options = {} as RelationOptions

@@ -110,6 +110,14 @@ export class EntityPersistExecutor {
                     })
                     // console.timeEnd("building cascades...");
 
+                    // pre-load existing entities for upsert cascade operations
+                    // this must happen before the regular database entity loading
+                    if (this.mode === "save") {
+                        await cascadesSubjectBuilder.preloadUpsertEntities(
+                            queryRunner,
+                        )
+                    }
+
                     // load database entities for all subjects we have
                     // next step is to load database entities for all operate subjects
                     // console.time("loading...");

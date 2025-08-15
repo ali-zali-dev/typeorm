@@ -144,6 +144,12 @@ export class RelationMetadata {
     isCascadeRecover: boolean = false
 
     /**
+     * If set to true then related objects are allowed to be inserted (if new) or updated (if existing) in the database.
+     * This combines insert and update behavior based on primary key existence.
+     */
+    isCascadeUpsert: boolean = false
+
+    /**
      * Indicates if relation column value can be nullable or not.
      */
     isNullable: boolean = true
@@ -322,6 +328,9 @@ export class RelationMetadata {
             args.options.cascade === true ||
             (Array.isArray(args.options.cascade) &&
                 args.options.cascade.indexOf("recover") !== -1)
+        this.isCascadeUpsert =
+            Array.isArray(args.options.cascade) &&
+            args.options.cascade.indexOf("upsert") !== -1
         // this.isPrimary = args.options.primary || false;
         this.isNullable =
             args.options.nullable === false || this.isPrimary ? false : true
